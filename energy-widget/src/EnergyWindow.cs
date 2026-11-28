@@ -573,8 +573,9 @@ public sealed class EnergyWindow : Window
         bool isGemini = active?.AccentKey.Equals("gemini", StringComparison.OrdinalIgnoreCase) ?? true;
         UpdateAuroraAccent(isGemini);
 
-        string planShort = snap.AccountPlan.Contains("Ultra", StringComparison.OrdinalIgnoreCase) ? "Ultra"
-            : snap.AccountPlan.Contains("Pro", StringComparison.OrdinalIgnoreCase) ? "Pro" : "Free";
+        string plan = snap.AccountPlan ?? "";
+        string planShort = plan.Contains("Ultra", StringComparison.OrdinalIgnoreCase) ? "Ultra"
+            : plan.Contains("Pro", StringComparison.OrdinalIgnoreCase) ? "Pro" : "Free";
         _planMiniBadge.Text = planShort;
 
         if (active is null)

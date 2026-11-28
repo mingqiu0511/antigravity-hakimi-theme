@@ -67,19 +67,83 @@ def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _resolve_asar(raw: str | Path | None) -> Path | None:
+    if not raw:
+        return None
+    p = Path(str(raw).strip().strip('"').strip("'"))
+    if p.is_file() and p.name.lower() == "app.asar":
+        return p
+    if p.is_file() and p.suffix.lower() == ".exe":
+        cand = p.parent / "resources" / "app.asar"
+        if cand.is_file():
+            return cand
+    if p.is_dir():
+        for sub in (p / "resources" / "app.asar", p / "app.asar"):
+            if sub.is_file():
+                return sub
+    return None
+
+
+def _find_asar_registry() -> list[Path]:
+    found = []
+    if os.name != "nt":
+        return found
+    try:
+        import winreg
+        for hive, subkey in [
+            (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (winreg.HKEY_LOCAL_MACHINE, r"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
+            (winreg.HKEY_LOCAL_MACHINE, r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+        ]:
+            try:
+                with winreg.OpenKey(hive, subkey) as key:
+                    for i in range(winreg.QueryInfoKey(key)[0]):
+                        try:
+                            name = winreg.EnumKey(key, i)
+                            with winreg.OpenKey(key, name) as sk:
+                                try:
+                                    disp, _ = winreg.QueryValueEx(sk, "DisplayName")
+                                except OSError:
+                                    disp = name
+                                if "antigravity" not in str(disp).lower():
+                                    continue
+                                for vn in ("InstallLocation", "DisplayIcon"):
+                                    try:
+                                        val, _ = winreg.QueryValueEx(sk, vn)
+                                        c = _resolve_asar(str(val).split(",")[0])
+                                        if c and c not in found:
+                                            found.append(c)
+                                    except OSError:
+                                        pass
+                        except OSError:
+                            continue
+            except OSError:
+                continue
+    except Exception:
+        pass
+    return found
+
+
 def find_asar(explicit: str | None = None) -> Path:
-    candidates = []
     if explicit:
-        candidates.append(Path(explicit))
-    candidates.extend([
+        c = _resolve_asar(explicit)
+        if c:
+            return c
+        raise FileNotFoundError(f"指定的路径下未找到 app.asar：{explicit}")
+    for p in [
         Path(os.environ.get("LOCALAPPDATA", "")) / "Programs/antigravity/resources/app.asar",
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs/Antigravity/resources/app.asar",
         Path(os.environ.get("ProgramFiles", "")) / "Antigravity/resources/app.asar",
-    ])
-    for p in candidates:
+        Path(os.environ.get("ProgramFiles(x86)", "")) / "Antigravity/resources/app.asar",
+        Path("/Applications/Antigravity.app/Contents/Resources/app.asar"),
+    ]:
         if p and p.is_file():
             return p
+    for p in _find_asar_registry():
+        if p.is_file():
+            return p
     raise FileNotFoundError(
-        "未自动找到 Antigravity 的 resources/app.asar，请把路径作为第二个参数传入。"
+        "未自动找到 Antigravity 的 resources/app.asar，请把 Antigravity.exe 或 app.asar 拖到 bat 上运行。"
     )
 
 
@@ -166,13 +230,25 @@ def transform_asar(archive: bytes, action: str) -> bytes:
 
 
 def main():
-    action = sys.argv[1] if len(sys.argv) > 1 else "install"
+    action = sys.argv[1].lower() if len(sys.argv) > 1 else "install"
     explicit = sys.argv[2] if len(sys.argv) > 2 else None
+    if action not in ("install", "uninstall", "status", "dry-run"):
+        explicit = sys.argv[1]
+        action = "install"
     target = find_asar(explicit)
     print(f"目标客户端：{target}")
     before = target.read_bytes()
     if action == "status":
         transform_asar(before, "status")
+        return
+    if action == "dry-run":
+        installed = transform_asar(before, "install")
+        reinstalled = transform_asar(installed, "install")
+        assert reinstalled == installed, "重复安装非幂等！"
+        restored = transform_asar(installed, "uninstall")
+        orig_clean = transform_asar(before, "uninstall")
+        assert restored == orig_clean, "卸载后未能逐字节还原！"
+        print("DRY-RUN 全部校验通过（幂等 + 无损还原 PASS）")
         return
 
     after = transform_asar(before, action)
@@ -181,9 +257,9 @@ def main():
         return
 
     backup = target.with_suffix(".asar.hakimi-bak")
-    if action == "install" and not backup.exists():
+    if action == "install" and (not backup.exists() or (BEGIN not in before and b"HAKIMI_THEME_SKIN_START" not in before)):
         backup.write_bytes(before)
-        print(f"已自动备份原版到：{backup}")
+        print(f"已自动备份当前版本原版到：{backup}")
 
     with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as f:
         tmp = Path(f.name)

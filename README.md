@@ -48,7 +48,22 @@
 
 ## 🚀 快速安装（Windows）
 
-### 一、安装星轨动态皮肤
+### ⚡ 推荐：一键全部安装 / 官方更新后 3 秒一键恢复
+
+> **前提**：电脑已安装 Python 3（可在 Microsoft Store 或 [python.org](https://www.python.org/) 安装）。
+
+1. **下载本项目**并解压到本地目录。
+2. 直接双击根目录的 **`一键全部安装.bat`**（自动关闭 Antigravity → 安装星轨皮肤与右键增强 → 同步表情包插件与 136×136 补丁 → 启动左下角能量条）。
+   - 如果你的 Antigravity 装在自定义目录导致未自动探测到，**直接把 `Antigravity.exe` 或 `resources\app.asar` 拖到 `一键全部安装.bat` 图标上松手**即可！
+3. 重新打开 Antigravity 生效！
+
+> **每次 Antigravity 官方版本更新后**：官方更新会覆盖 `app.asar`，只需再次双击一次 **`一键全部安装.bat`**，3 秒即可全套满血恢复！
+
+---
+
+### 分模块手动安装
+
+#### 一、单独安装星轨动态皮肤
 
 > **前提**：电脑已安装 Python 3（可在 Microsoft Store 或 [python.org](https://www.python.org/) 安装）。
 

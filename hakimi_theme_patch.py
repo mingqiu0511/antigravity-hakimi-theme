@@ -1909,9 +1909,9 @@ def main():
         return
 
     backup = target.with_suffix(".asar.hakimi-bak")
-    if action == "install" and not backup.exists():
+    if action == "install" and (not backup.exists() or (BEGIN not in before and STICKER_MARKER not in before)):
         backup.write_bytes(before)
-        print(f"已自动备份原版到：{backup}")
+        print(f"已自动备份当前版本原版到：{backup}")
 
     with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as f:
         tmp = Path(f.name)
