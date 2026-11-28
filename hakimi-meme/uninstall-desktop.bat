@@ -1,14 +1,23 @@
 @echo off
 chcp 65001 >nul
-cd /d "%~dp0"
-echo === 哈基米 ^& 小克表情图库：还原 Antigravity 原版样式 ===
-echo 请确保已完全退出 Antigravity 桌面端！
-echo.
-where py >nul 2>nul
-if errorlevel 1 (
-  python -B -X utf8 scripts\desktop_css.py uninstall "%~1"
+setlocal
+where python >nul 2>&1
+if %errorlevel%==0 (
+  set "PY=python"
 ) else (
-  py -3 -B -X utf8 scripts\desktop_css.py uninstall "%~1"
+  where py >nul 2>&1
+  if %errorlevel%==0 (
+    set "PY=py -3"
+  ) else (
+    echo [ERROR] Python 3 not found. Please install Python 3 from Microsoft Store or python.org.
+    pause
+    exit /b 1
+  )
+)
+if "%~1"=="" (
+  %PY% -u "%~dp0scripts\desktop_css.py" uninstall
+) else (
+  %PY% -u "%~dp0scripts\desktop_css.py" uninstall "%~1"
 )
 echo.
 pause
