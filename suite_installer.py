@@ -52,22 +52,22 @@ def sync_hakimi_meme() -> None:
 
 def do_install(explicit_path: str | None) -> int:
     print("============================================================")
-    print("  ✦ Antigravity 哈基米星轨美化三件套 — 一键全部安装 / 更新修复")
+    print("  ✦ Antigravity 哈基米星轨美化套装 — 一键全部安装 / 更新修复")
     print("============================================================")
-    print("[1/4] 正在关闭 Antigravity 以释放 app.asar 文件锁...")
+    print("[1/3] 正在关闭 Antigravity 以释放 app.asar 文件锁...")
     kill_proc("Antigravity.exe")
     time.sleep(1.5)
 
     extra = [explicit_path] if explicit_path else []
 
-    print("\n[2/4] 正在安装星轨动态皮肤与对话文件右键增强...")
+    print("\n[2/3] 正在安装星轨动态皮肤与对话文件右键增强...")
     rc = run_py(ROOT / "hakimi_theme_patch.py", ["install", *extra])
     if rc != 0:
         print("\n[提示] 若未能自动找到 Antigravity 安装目录：")
         print("       直接把 Antigravity.exe 或 resources\\app.asar 拖到 一键全部安装.bat 上松手即可！")
         return rc
 
-    print("\n[3/4] 正在同步表情包插件并安装 136x136 缩小补丁...")
+    print("\n[3/3] 正在同步表情包插件并安装 136x136 缩小补丁...")
     sync_hakimi_meme()
     css_py = ROOT / "hakimi-meme" / "scripts" / "desktop_css.py"
     if css_py.is_file():
@@ -75,41 +75,24 @@ def do_install(explicit_path: str | None) -> int:
         if rc2 != 0:
             print("[警告] 表情包缩小补丁安装未完成，可稍后单独重试。")
 
-    print("\n[4/4] 正在启动左下角悬浮能量条...")
-    exe = ROOT / "energy-widget" / "bin-v5" / "AntigravityEnergy.exe"
-    if exe.is_file() and os.name == "nt":
-        kill_proc("AntigravityEnergy.exe")
-        time.sleep(0.3)
-        subprocess.Popen([str(exe), "--watch"], cwd=str(exe.parent), creationflags=subprocess.DETACHED_PROCESS)
-        print("已启动 AntigravityEnergy 悬浮能量条！")
-
-    print("\n✨ 全部安装完成！现在重新打开 Antigravity 即可享受完整星轨三件套！")
+    print("\n✨ 全部安装完成！现在重新打开 Antigravity 即可享受完整星轨套装！")
     return 0
 
 
 def do_uninstall(explicit_path: str | None) -> int:
     print("============================================================")
-    print("  ✧ Antigravity 哈基米星轨美化三件套 — 一键全部无损卸载")
+    print("  ✧ Antigravity 哈基米星轨美化套装 — 一键全部无损卸载")
     print("============================================================")
-    print("[1/3] 正在关闭 Antigravity 与悬浮能量条...")
+    print("[1/2] 正在关闭 Antigravity...")
     kill_proc("Antigravity.exe")
-    kill_proc("AntigravityEnergy.exe")
     time.sleep(1.5)
 
     extra = [explicit_path] if explicit_path else []
-    print("\n[2/3] 正在 100% 无损还原皮肤补丁与表情包样式补丁...")
+    print("\n[2/2] 正在 100% 无损还原皮肤补丁与表情包样式补丁...")
     run_py(ROOT / "hakimi_theme_patch.py", ["uninstall", *extra])
     css_py = ROOT / "hakimi-meme" / "scripts" / "desktop_css.py"
     if css_py.is_file():
         run_py(css_py, ["uninstall", *extra])
-
-    print("\n[3/3] 正在关闭能量条开机自启...")
-    ps1 = ROOT / "energy-widget" / "Disable-Autostart.ps1"
-    if ps1.is_file() and os.name == "nt":
-        subprocess.run(
-            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ps1)],
-            check=False,
-        )
 
     print("\n✨ 已全部无损卸载并还原为原版 Antigravity！")
     return 0

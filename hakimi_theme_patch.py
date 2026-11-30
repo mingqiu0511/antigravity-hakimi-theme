@@ -1193,6 +1193,17 @@ def build_inject_js(assets: dict) -> bytes:
   let stageEl = null;
   let starsCanvasEl = null;
   let lastStarKey = '';
+  const lastStageLayout = {{ left: -1, top: -1, width: -1, height: -1 }};
+  const layoutAnchors = {{
+    sidebarEl: null,
+    topChromeEl: null,
+    mainChatColEl: null,
+    rightPanes: [],
+    dynamicRightPanes: [],
+    separators: [],
+  }};
+  let geoTrackToken = 0;
+  let lastGeoEventTs = 0;
 
   function mulberry32(seed) {{
     let a = seed >>> 0;
@@ -1462,6 +1473,316 @@ def build_inject_js(assets: dict) -> bytes:
     }}
   }}
 
+  function elementClassName(el) {{
+    if (!el) return '';
+    if (typeof el.className === 'string') return el.className;
+    return el.className && el.className.baseVal ? el.className.baseVal : '';
+  }}
+
+  function isPanelLikeElement(el) {{
+    if (!el || el.nodeType !== 1) return false;
+    if (el.tagName === 'ASIDE') return true;
+    if (el.hasAttribute('data-panel') || el.hasAttribute('data-panel-id')) return true;
+    const surf = el.getAttribute('data-hk-surface');
+    if (surf === 'pane' || surf === 'sidebar') return true;
+    const cls = elementClassName(el);
+    return /(?:^|[\\s_-])(sidebar|side-bar|pane|panel|drawer|inspector|subagent|right-rail|right-panel)(?:$|[\\s_-])/i.test(cls);
+  }}
+
+  function collectLayoutParents(el, maxDepth) {{
+    const parents = [];
+    let cur = el ? el.parentElement : null;
+    let depth = 0;
+    while (cur && cur !== document.body && cur !== document.documentElement && depth < maxDepth) {{
+      if (!HK_OWN_IDS.has(cur.id) && !(stageEl && stageEl.contains(cur))) parents.push(cur);
+      cur = cur.parentElement;
+      depth++;
+    }}
+    return parents;
+  }}
+
+  function collectClipAncestors(el) {{
+    const clips = [];
+    let cur = el ? el.parentElement : null;
+    let depth = 0;
+    while (cur && cur !== document.body && cur !== document.documentElement && depth < 10) {{
+      const st = getComputedStyle(cur);
+      if (
+        st.overflowX === 'hidden' || st.overflowX === 'clip' ||
+        st.overflowY === 'hidden' || st.overflowY === 'clip'
+      ) {{
+        clips.push(cur);
+      }}
+      cur = cur.parentElement;
+      depth++;
+    }}
+    return clips;
+  }}
+
+  function makeRightPaneEntry(el) {{
+    return {{
+      el,
+      clipChain: collectClipAncestors(el),
+      wrappers: collectLayoutParents(el, 2),
+    }};
+  }}
+
+  function getPaneVisibleLeft(el, clipChain, vw) {{
+    if (!el || !el.isConnected) return vw;
+    const r = el.getBoundingClientRect();
+    if (r.width < 0.5 || r.height < 0.5) return vw;
+    let left = r.left;
+    let right = r.right;
+    let top = r.top;
+    let bottom = r.bottom;
+    if (clipChain) {{
+      for (let i = 0; i < clipChain.length; i++) {{
+        const clipEl = clipChain[i];
+        if (!clipEl || !clipEl.isConnected) continue;
+        const cr = clipEl.getBoundingClientRect();
+        if (cr.width <= 0 || cr.height <= 0) return vw;
+        if (cr.left > left) left = cr.left;
+        if (cr.right < right) right = cr.right;
+        if (cr.top > top) top = cr.top;
+        if (cr.bottom < bottom) bottom = cr.bottom;
+        if (right - left < 0.5 || bottom - top < 0.5) return vw;
+      }}
+    }}
+    if (left >= vw - 0.5 || right <= 0) return vw;
+    return left < 0 ? 0 : left;
+  }}
+
+  function resolveMainChatCol(sidebarRight, rightPaneLeft, vw, vh) {{
+    const inputs = document.body ? document.body.querySelectorAll('textarea, [contenteditable="true"]') : [];
+    let mainComp = null;
+    let mainLeft = Infinity;
+    for (let i = 0; i < inputs.length; i++) {{
+      const inp = inputs[i];
+      if (HK_OWN_IDS.has(inp.id) || (stageEl && stageEl.contains(inp))) continue;
+      if (inp.classList && inp.classList.contains('xterm-helper-textarea')) continue;
+      const ir = inp.getBoundingClientRect();
+      if (ir.width < 30 || ir.height < 16) continue;
+      if (ir.left < mainLeft) {{
+        mainLeft = ir.left;
+        mainComp = inp;
+      }}
+    }}
+    if (!mainComp || !mainComp.isConnected) return null;
+    const maxRight = rightPaneLeft < vw - 1 ? rightPaneLeft + 64 : vw;
+    let cur = mainComp;
+    let best = null;
+    for (let depth = 0; depth < 8 && cur && cur !== document.body; depth++, cur = cur.parentElement) {{
+      if (HK_OWN_IDS.has(cur.id) || (stageEl && stageEl.contains(cur))) break;
+      const r = cur.getBoundingClientRect();
+      if (r.width > vw * 0.9) break;
+      if (r.height >= vh * 0.45 && r.width >= 240 && r.left >= sidebarRight - 24 && r.right <= maxRight + 64) {{
+        best = cur;
+      }}
+    }}
+    return best;
+  }}
+
+  function isLargeLayoutMutationTarget(el, vh) {{
+    if (!el || el.nodeType !== 1) return false;
+    const r = el.getBoundingClientRect();
+    if (r.height >= vh * 0.35 && r.width >= 80) return true;
+    if (isPanelLikeElement(el) && r.height >= vh * 0.18) return true;
+    if (r.height >= vh * 0.30 && r.width >= 40) {{
+      let p = el.parentElement;
+      for (let depth = 0; depth < 2 && p; depth++, p = p.parentElement) {{
+        if (isPanelLikeElement(p)) return true;
+      }}
+    }}
+    return false;
+  }}
+
+  function isLayoutSizedTransitionTarget(el, vh) {{
+    if (!el || el.nodeType !== 1) return false;
+    const r = el.getBoundingClientRect();
+    if (r.height >= vh * 0.30 || r.width >= 120) return true;
+    return isPanelLikeElement(el) && (r.height >= vh * 0.18 || r.width >= 160);
+  }}
+
+  function isRightPaneCandidate(el, vw, vh) {{
+    if (!el || !el.isConnected) return false;
+    const r = el.getBoundingClientRect();
+    if (r.height < vh * 0.35) return false;
+    const panelLike = isPanelLikeElement(el);
+    if (r.width < 80) {{
+      return panelLike && r.left >= vw * 0.35 && r.right >= vw * 0.5;
+    }}
+    if (r.left < vw * 0.42) return false;
+    return panelLike || r.width <= vw * 0.62;
+  }}
+
+  function registerGeometryCandidate(el) {{
+    if (!el || el.nodeType !== 1 || !document.documentElement.classList.contains('hakimi-theme-on') || !stageEl) return;
+    if (HK_OWN_IDS.has(el.id) || stageEl.contains(el)) return;
+    const vw = window.innerWidth || 1920;
+    const vh = window.innerHeight || 1080;
+    if (!isRightPaneCandidate(el, vw, vh)) return;
+    const list = layoutAnchors.dynamicRightPanes;
+    for (let i = 0; i < list.length; i++) {{
+      if (list[i].el === el) {{
+        list[i].clipChain = collectClipAncestors(el);
+        return;
+      }}
+    }}
+    if (list.length >= 3) list.shift();
+    list.push(makeRightPaneEntry(el));
+  }}
+
+  function syncStageGeometry(runStarfield) {{
+    if (!document.documentElement.classList.contains('hakimi-theme-on') || !stageEl) return false;
+    const vw = window.innerWidth || 1920;
+    const vh = window.innerHeight || 1080;
+
+    let stageLeft = 0;
+    const sidebarEl = layoutAnchors.sidebarEl;
+    if (sidebarEl && sidebarEl.isConnected) {{
+      const sr = sidebarEl.getBoundingClientRect();
+      if (sr.width >= 1 && sr.height >= 1) stageLeft = Math.max(0, Math.round(sr.right));
+      else layoutAnchors.sidebarEl = null;
+    }}
+
+    let stageTop = 34;
+    const topChromeEl = layoutAnchors.topChromeEl;
+    if (topChromeEl && topChromeEl.isConnected) {{
+      const tr = topChromeEl.getBoundingClientRect();
+      if (tr.height >= 20 && tr.bottom <= 90) stageTop = Math.max(24, Math.round(tr.bottom));
+    }}
+
+    let rightPaneLeft = vw;
+    const roots = layoutAnchors.rightPanes;
+    for (let i = 0; i < roots.length; i++) {{
+      const entry = roots[i];
+      if (!entry || !entry.el || !entry.el.isConnected) continue;
+      const left = getPaneVisibleLeft(entry.el, entry.clipChain, vw);
+      if (left < rightPaneLeft) rightPaneLeft = left;
+    }}
+    const dynamicRoots = layoutAnchors.dynamicRightPanes;
+    let dynWrite = 0;
+    for (let i = 0; i < dynamicRoots.length; i++) {{
+      const entry = dynamicRoots[i];
+      if (!entry || !entry.el || !entry.el.isConnected) continue;
+      dynamicRoots[dynWrite++] = entry;
+      const left = getPaneVisibleLeft(entry.el, entry.clipChain, vw);
+      if (left < rightPaneLeft) rightPaneLeft = left;
+    }}
+    dynamicRoots.length = dynWrite;
+
+    const seps = layoutAnchors.separators;
+    for (let i = 0; i < seps.length; i++) {{
+      const sep = seps[i];
+      if (!sep || !sep.isConnected) continue;
+      const sr = sep.getBoundingClientRect();
+      if (sr.width >= 1 && sr.width <= 20 && sr.height >= vh * 0.40 && sr.left < rightPaneLeft) {{
+        rightPaneLeft = sr.left;
+      }}
+    }}
+    rightPaneLeft = Math.min(vw, Math.max(0, Math.round(rightPaneLeft)));
+
+    const stageW = Math.max(300, rightPaneLeft - stageLeft);
+    const stageH = Math.max(300, vh - stageTop);
+    const changed = (
+      stageLeft !== lastStageLayout.left ||
+      stageTop !== lastStageLayout.top ||
+      stageW !== lastStageLayout.width ||
+      stageH !== lastStageLayout.height
+    );
+    if (changed) {{
+      stageEl.style.left = stageLeft + 'px';
+      stageEl.style.top = stageTop + 'px';
+      stageEl.style.width = stageW + 'px';
+      stageEl.style.height = stageH + 'px';
+      lastStageLayout.left = stageLeft;
+      lastStageLayout.top = stageTop;
+      lastStageLayout.width = stageW;
+      lastStageLayout.height = stageH;
+    }}
+    if (runStarfield) renderCrispStarfield(stageW, stageH);
+    return changed;
+  }}
+
+  function startGeometryTrack(durationMs) {{
+    if (!document.documentElement.classList.contains('hakimi-theme-on') || !stageEl) return;
+    if (typeof requestAnimationFrame !== 'function') {{
+      syncStageGeometry(true);
+      scheduleScan();
+      return;
+    }}
+    const token = ++geoTrackToken;
+    const startedAt = performance.now();
+    const duration = Math.min(600, Math.max(120, Number(durationMs) || 500));
+    const deadline = startedAt + duration;
+    let stableFrames = 0;
+    let lastKey = '';
+    const step = () => {{
+      if (token !== geoTrackToken) return;
+      syncStageGeometry(false);
+      const key = lastStageLayout.left + ':' + lastStageLayout.top + ':' + lastStageLayout.width + ':' + lastStageLayout.height;
+      if (key === lastKey) stableFrames++;
+      else {{
+        stableFrames = 0;
+        lastKey = key;
+      }}
+      const now = performance.now();
+      if (now >= deadline || (stableFrames >= 8 && now - startedAt >= 220)) {{
+        syncStageGeometry(true);
+        scheduleScan();
+        return;
+      }}
+      requestAnimationFrame(step);
+    }};
+    requestAnimationFrame(step);
+  }}
+
+  let layoutRO = null;
+  let roTargets = new Set();
+  function syncLayoutObserver(targets) {{
+    if (typeof ResizeObserver !== 'function') return;
+    if (!layoutRO) {{
+      layoutRO = new ResizeObserver((entries) => {{
+        let dirty = false;
+        for (let i = 0; i < entries.length; i++) {{
+          const ent = entries[i];
+          const target = ent.target;
+          if (!target || !target.isConnected) continue;
+          const rect = target.getBoundingClientRect();
+          const w = Math.round(rect.width);
+          const l = Math.round(rect.left);
+          const prevW = target.__hkLastW;
+          const prevL = target.__hkLastL;
+          target.__hkLastW = w;
+          target.__hkLastL = l;
+          if (prevW !== undefined && (Math.abs(w - prevW) >= 1 || Math.abs(l - prevL) >= 1)) {{
+            dirty = true;
+          }}
+        }}
+        if (dirty) {{
+          syncStageGeometry(false);
+          startGeometryTrack(450);
+          scheduleScan();
+        }}
+      }});
+    }}
+    const nextSet = new Set(targets.filter(Boolean));
+    roTargets.forEach((el) => {{
+      if (!nextSet.has(el)) {{
+        try {{ layoutRO.unobserve(el); }} catch (_) {{}}
+      }}
+    }});
+    nextSet.forEach((el) => {{
+      if (!roTargets.has(el)) {{
+        const rect = el.getBoundingClientRect();
+        el.__hkLastW = Math.round(rect.width);
+        el.__hkLastL = Math.round(rect.left);
+        try {{ layoutRO.observe(el); }} catch (_) {{}}
+      }}
+    }});
+    roTargets = nextSet;
+  }}
+
   function scanAndLayout() {{
     if (!document.documentElement.classList.contains('hakimi-theme-on') || !stageEl) return;
     const vw = window.innerWidth || 1920;
@@ -1472,6 +1793,22 @@ def build_inject_js(assets: dict) -> bytes:
     let topChromeBottom = 34;
     let rightPaneLeft = vw;
     let sidebarEl = null;
+    let topChromeEl = null;
+    const rightPaneEls = [];
+    const separatorEls = [];
+
+    const sepNodes = document.body
+      ? document.body.querySelectorAll('[data-panel-resize-handle-id], [role="separator"], [data-resize-handle], [class*="resize-handle" i], [class*="resizer" i]')
+      : [];
+    for (let i = 0; i < sepNodes.length; i++) {{
+      const sep = sepNodes[i];
+      if (HK_OWN_IDS.has(sep.id) || stageEl.contains(sep)) continue;
+      const sr = sep.getBoundingClientRect();
+      if (sr.height >= vh * 0.40 && sr.width >= 1 && sr.width <= 20 && sr.left >= vw * 0.25 && sr.right < vw - 160) {{
+        separatorEls.push(sep);
+        rightPaneLeft = Math.min(rightPaneLeft, Math.round(sr.left));
+      }}
+    }}
 
     const nodes = document.body ? document.body.querySelectorAll('div, main, section, aside, nav, header, footer, article, button, form') : [];
     for (let i = 0; i < nodes.length; i++) {{
@@ -1500,14 +1837,27 @@ def build_inject_js(assets: dict) -> bytes:
       if (rect.top <= 4 && rect.left <= 30 && rect.width >= vw * 0.72 && rect.height >= 24 && rect.height <= 80) {{
         if (curSurf === 'chrome' || parseDarkOpaqueBg(st.backgroundColor)) {{
           if (curSurf !== 'chrome') el.setAttribute('data-hk-surface', 'chrome');
-          topChromeBottom = Math.max(topChromeBottom, Math.round(rect.bottom));
+          if (Math.round(rect.bottom) >= topChromeBottom) {{
+            topChromeBottom = Math.round(rect.bottom);
+            topChromeEl = el;
+          }}
           continue;
         }}
       }}
 
-      if (rect.left > vw * 0.28 && rect.height >= vh * 0.45 && el.querySelector('iframe, webview')) {{
-        if (curSurf !== 'pane') el.setAttribute('data-hk-surface', 'pane');
-        rightPaneLeft = Math.min(rightPaneLeft, Math.round(rect.left));
+      if (
+        rect.left > vw * 0.28 &&
+        rect.height >= vh * 0.45 &&
+        rect.width >= 180 &&
+        rect.width <= vw * 0.72 &&
+        (el.querySelector('iframe, webview') || (rect.right >= vw - 24 && (curSurf === 'pane' || el.tagName === 'ASIDE' || el.hasAttribute('data-panel') || el.hasAttribute('data-panel-id') || parseDarkOpaqueBg(st.backgroundColor))))
+      ) {{
+        if (el.querySelector('iframe, webview')) {{
+          if (curSurf !== 'pane') el.setAttribute('data-hk-surface', 'pane');
+        }}
+        if (!rightPaneEls.some((p) => p === el || p.contains(el))) {{
+          rightPaneEls.push(el);
+        }}
         continue;
       }}
 
@@ -1586,15 +1936,42 @@ def build_inject_js(assets: dict) -> bytes:
       }}
     }}
 
-    const stageLeft = sidebarRight;
-    const stageTop = topChromeBottom;
-    const stageW = Math.max(300, rightPaneLeft - stageLeft);
-    const stageH = Math.max(300, vh - stageTop);
-    stageEl.style.left = stageLeft + 'px';
-    stageEl.style.top = stageTop + 'px';
-    stageEl.style.width = stageW + 'px';
-    stageEl.style.height = stageH + 'px';
-    renderCrispStarfield(stageW, stageH);
+    const rightPaneRoots = rightPaneEls
+      .filter((el) => !rightPaneEls.some((other) => other !== el && other.contains(el)))
+      .map((el) => makeRightPaneEntry(el));
+    for (let i = 0; i < rightPaneRoots.length; i++) {{
+      const left = getPaneVisibleLeft(rightPaneRoots[i].el, rightPaneRoots[i].clipChain, vw);
+      if (left < rightPaneLeft) rightPaneLeft = left;
+    }}
+
+    layoutAnchors.sidebarEl = sidebarEl;
+    layoutAnchors.topChromeEl = topChromeEl;
+    layoutAnchors.mainChatColEl = resolveMainChatCol(sidebarRight, rightPaneLeft, vw, vh);
+    layoutAnchors.rightPanes = rightPaneRoots;
+    layoutAnchors.separators = separatorEls;
+
+    const dyn = layoutAnchors.dynamicRightPanes;
+    let dynWrite = 0;
+    for (let i = 0; i < dyn.length; i++) {{
+      const de = dyn[i];
+      if (!de || !de.el || !de.el.isConnected) continue;
+      if (!isRightPaneCandidate(de.el, vw, vh)) continue;
+      if (rightPaneRoots.some((r) => r.el === de.el)) continue;
+      de.clipChain = collectClipAncestors(de.el);
+      de.wrappers = collectLayoutParents(de.el, 2);
+      dyn[dynWrite++] = de;
+    }}
+    dyn.length = dynWrite;
+
+    const observedTargets = [sidebarEl, layoutAnchors.mainChatColEl, ...separatorEls];
+    for (let i = 0; i < rightPaneRoots.length; i++) {{
+      observedTargets.push(rightPaneRoots[i].el, ...rightPaneRoots[i].wrappers);
+    }}
+    for (let i = 0; i < dyn.length; i++) {{
+      observedTargets.push(dyn[i].el, ...dyn[i].wrappers);
+    }}
+    syncLayoutObserver(observedTargets);
+    syncStageGeometry(true);
   }}
 
   let scanTimer = null;
@@ -1671,9 +2048,91 @@ def build_inject_js(assets: dict) -> bytes:
     setEnabled(saved !== '0');
     setupFileContextMenu();
 
-    const mo = new MutationObserver(scheduleScan);
-    mo.observe(document.body, {{ childList: true, subtree: true }});
-    window.addEventListener('resize', scheduleScan, {{ passive: true }});
+    const isOwnNode = (n) => Boolean(n && n.nodeType === 1 && (HK_OWN_IDS.has(n.id) || (stageEl && stageEl.contains(n))));
+    const layoutMutationAttrs = new Set(['style', 'class', 'hidden', 'aria-expanded']);
+
+    document.addEventListener('keydown', (ev) => {{
+      if (!ev || ev.repeat || isOwnNode(ev.target)) return;
+      if (ev.ctrlKey || ev.metaKey || ev.altKey) {{
+        startGeometryTrack(450);
+        scheduleScan();
+      }}
+    }}, true);
+
+    document.addEventListener('click', (ev) => {{
+      if (ev.target && isOwnNode(ev.target)) return;
+      startGeometryTrack(450);
+      scheduleScan();
+    }}, {{ passive: true, capture: true }});
+
+    const handleLayoutTransition = (ev) => {{
+      const target = ev.target;
+      if (!target || target.nodeType !== 1 || isOwnNode(target)) return;
+      const now = performance.now();
+      if (ev.type === 'transitionrun' && now - lastGeoEventTs < 40) return;
+      lastGeoEventTs = now;
+      const vh = window.innerHeight || 1080;
+      if (!isLayoutSizedTransitionTarget(target, vh)) return;
+      registerGeometryCandidate(target);
+      syncStageGeometry(false);
+      startGeometryTrack(450);
+    }};
+    document.addEventListener('transitionrun', handleLayoutTransition, true);
+    document.addEventListener('transitionend', handleLayoutTransition, true);
+    document.addEventListener('animationend', handleLayoutTransition, true);
+
+    const mo = new MutationObserver((records) => {{
+      let needScan = false;
+      let layoutDirty = false;
+      const vw = window.innerWidth || 1920;
+      const vh = window.innerHeight || 1080;
+      for (let i = 0; i < records.length; i++) {{
+        const rec = records[i];
+        if (isOwnNode(rec.target)) continue;
+        if (rec.type === 'childList') {{
+          let hasExternal = false;
+          for (let j = 0; j < rec.addedNodes.length; j++) {{
+            const added = rec.addedNodes[j];
+            if (isOwnNode(added)) continue;
+            hasExternal = true;
+            if (added.nodeType === 1 && (isPanelLikeElement(added) || isRightPaneCandidate(added, vw, vh))) {{
+              layoutDirty = true;
+            }}
+          }}
+          if (!hasExternal) {{
+            for (let j = 0; j < rec.removedNodes.length; j++) {{
+              const removed = rec.removedNodes[j];
+              if (isOwnNode(removed)) continue;
+              hasExternal = true;
+              if (removed.nodeType === 1 && isPanelLikeElement(removed)) layoutDirty = true;
+            }}
+          }}
+          if (hasExternal) needScan = true;
+        }} else {{
+          const attr = rec.attributeName;
+          if (layoutMutationAttrs.has(attr) && !isLargeLayoutMutationTarget(rec.target, vh)) continue;
+          needScan = true;
+          if (isLargeLayoutMutationTarget(rec.target, vh) || isPanelLikeElement(rec.target)) {{
+            layoutDirty = true;
+          }}
+        }}
+      }}
+      if (needScan) {{
+        if (layoutDirty) startGeometryTrack(450);
+        scheduleScan();
+      }}
+    }});
+    mo.observe(document.body, {{
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['aria-selected', 'aria-current', 'aria-expanded', 'data-active', 'data-state', 'hidden', 'style', 'class'],
+    }});
+    window.addEventListener('resize', () => {{
+      syncStageGeometry(false);
+      startGeometryTrack(260);
+      scheduleScan();
+    }}, {{ passive: true }});
   }}
 
 {file_ctx_js}

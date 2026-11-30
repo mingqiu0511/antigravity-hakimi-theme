@@ -3,9 +3,6 @@ __pycache__/
 *.asar
 *.asar.hakimi-bak
 *.pdb
-energy-widget/src/bin/
-energy-widget/src/obj/
-energy-widget/state/
 hakimi-meme/data/
 .DS_Store
 Thumbs.db
