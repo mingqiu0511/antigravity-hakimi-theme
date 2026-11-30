@@ -1605,14 +1605,23 @@ def build_inject_js(assets: dict) -> bytes:
 
   function isRightPaneCandidate(el, vw, vh) {{
     if (!el || !el.isConnected) return false;
+    const sb = layoutAnchors.sidebarEl;
+    if (sb && (el === sb || sb.contains(el))) return false;
+    const mc = layoutAnchors.mainChatColEl;
+    if (mc && (el === mc || el.contains(mc))) return false;
+    const surf = el.getAttribute('data-hk-surface');
+    if (surf === 'stage' || surf === 'sidebar' || surf === 'chrome' || surf === 'composer' || surf === 'bubble' || surf === 'card') return false;
+    const panelLike = isPanelLikeElement(el);
+    if (!panelLike && el.querySelector && el.querySelector('[data-hk-surface="composer"], [data-hk-surface="bubble"], [data-hk-surface="card"], textarea:not(.xterm-helper-textarea)')) return false;
     const r = el.getBoundingClientRect();
     if (r.height < vh * 0.35) return false;
-    const panelLike = isPanelLikeElement(el);
+    const sbRight = (sb && sb.isConnected) ? Math.round(sb.getBoundingClientRect().right) : (lastStageLayout.left > 0 ? lastStageLayout.left : 0);
+    const minRightLeft = Math.max(vw * 0.28, sbRight + 220);
+    if (r.left < minRightLeft) return false;
     if (r.width < 80) {{
-      return panelLike && r.left >= vw * 0.35 && r.right >= vw * 0.5;
+      return panelLike && r.right >= vw - 40;
     }}
-    if (r.left < vw * 0.42) return false;
-    return panelLike || r.width <= vw * 0.62;
+    return panelLike || surf === 'pane' || Boolean(el.querySelector && el.querySelector('iframe, webview')) || (r.right >= vw - 24 && r.width <= vw * 0.62);
   }}
 
   function registerGeometryCandidate(el) {{
@@ -1797,20 +1806,8 @@ def build_inject_js(assets: dict) -> bytes:
     const rightPaneEls = [];
     const separatorEls = [];
 
-    const sepNodes = document.body
-      ? document.body.querySelectorAll('[data-panel-resize-handle-id], [role="separator"], [data-resize-handle], [class*="resize-handle" i], [class*="resizer" i]')
-      : [];
-    for (let i = 0; i < sepNodes.length; i++) {{
-      const sep = sepNodes[i];
-      if (HK_OWN_IDS.has(sep.id) || stageEl.contains(sep)) continue;
-      const sr = sep.getBoundingClientRect();
-      if (sr.height >= vh * 0.40 && sr.width >= 1 && sr.width <= 20 && sr.left >= vw * 0.25 && sr.right < vw - 160) {{
-        separatorEls.push(sep);
-        rightPaneLeft = Math.min(rightPaneLeft, Math.round(sr.left));
-      }}
-    }}
-
     const nodes = document.body ? document.body.querySelectorAll('div, main, section, aside, nav, header, footer, article, button, form') : [];
+    const maxSidebarWidth = Math.min(vw * 0.48, Math.max(540, vw * 0.45));
     for (let i = 0; i < nodes.length; i++) {{
       const el = nodes[i];
       if (HK_OWN_IDS.has(el.id) || stageEl.contains(el)) continue;
@@ -1824,7 +1821,14 @@ def build_inject_js(assets: dict) -> bytes:
       const curSurf = el.getAttribute('data-hk-surface');
       const st = getComputedStyle(el);
 
-      if (rect.left <= 16 && rect.width >= 160 && rect.width <= 380 && rect.height >= vh * 0.58) {{
+      if (
+        rect.left <= 16 &&
+        rect.width >= 160 &&
+        rect.width <= maxSidebarWidth &&
+        rect.height >= vh * 0.58 &&
+        rect.right < vw - 140 &&
+        !el.querySelector('[data-hk-surface="composer"], textarea:not(.xterm-helper-textarea)')
+      ) {{
         const isSidebarLike = (curSurf === 'sidebar') || el.tagName === 'ASIDE' || el.tagName === 'NAV' || parseDarkOpaqueBg(st.backgroundColor);
         if (isSidebarLike) {{
           if (curSurf !== 'sidebar') el.setAttribute('data-hk-surface', 'sidebar');
@@ -1845,12 +1849,19 @@ def build_inject_js(assets: dict) -> bytes:
         }}
       }}
 
+      const minRightLeft = Math.max(vw * 0.25, sidebarRight + 220);
       if (
-        rect.left > vw * 0.28 &&
+        curSurf !== 'stage' &&
+        curSurf !== 'bubble' &&
+        curSurf !== 'card' &&
+        curSurf !== 'composer' &&
+        curSurf !== 'sidebar' &&
+        rect.left >= minRightLeft &&
+        (sidebarRight === 0 || rect.left > sidebarRight + 40) &&
         rect.height >= vh * 0.45 &&
         rect.width >= 180 &&
         rect.width <= vw * 0.72 &&
-        (el.querySelector('iframe, webview') || (rect.right >= vw - 24 && (curSurf === 'pane' || el.tagName === 'ASIDE' || el.hasAttribute('data-panel') || el.hasAttribute('data-panel-id') || parseDarkOpaqueBg(st.backgroundColor))))
+        (el.querySelector('iframe, webview') || (rect.right >= vw - 24 && !el.querySelector('[data-hk-surface="composer"], textarea:not(.xterm-helper-textarea)') && (curSurf === 'pane' || el.tagName === 'ASIDE' || el.hasAttribute('data-panel') || el.hasAttribute('data-panel-id') || parseDarkOpaqueBg(st.backgroundColor))))
       ) {{
         if (el.querySelector('iframe, webview')) {{
           if (curSurf !== 'pane') el.setAttribute('data-hk-surface', 'pane');
@@ -1936,6 +1947,21 @@ def build_inject_js(assets: dict) -> bytes:
       }}
     }}
 
+    const minSepLeft = Math.max(vw * 0.25, sidebarRight + 220);
+    const sepNodes = document.body
+      ? document.body.querySelectorAll('[data-panel-resize-handle-id], [role="separator"], [data-resize-handle], [class*="resize-handle" i], [class*="resizer" i]')
+      : [];
+    for (let i = 0; i < sepNodes.length; i++) {{
+      const sep = sepNodes[i];
+      if (HK_OWN_IDS.has(sep.id) || stageEl.contains(sep)) continue;
+      const sr = sep.getBoundingClientRect();
+      if (sr.left <= sidebarRight + 40) continue;
+      if (sr.height >= vh * 0.40 && sr.width >= 1 && sr.width <= 20 && sr.left >= minSepLeft && sr.right < vw - 160) {{
+        separatorEls.push(sep);
+        rightPaneLeft = Math.min(rightPaneLeft, Math.round(sr.left));
+      }}
+    }}
+
     const rightPaneRoots = rightPaneEls
       .filter((el) => !rightPaneEls.some((other) => other !== el && other.contains(el)))
       .map((el) => makeRightPaneEntry(el));
@@ -1955,6 +1981,7 @@ def build_inject_js(assets: dict) -> bytes:
     for (let i = 0; i < dyn.length; i++) {{
       const de = dyn[i];
       if (!de || !de.el || !de.el.isConnected) continue;
+      if (sidebarRight > 0 && de.el.getBoundingClientRect().left <= sidebarRight + 40) continue;
       if (!isRightPaneCandidate(de.el, vw, vh)) continue;
       if (rightPaneRoots.some((r) => r.el === de.el)) continue;
       de.clipChain = collectClipAncestors(de.el);
